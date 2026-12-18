@@ -1,0 +1,12 @@
+{
+  "berkas": "data/ethylene_CO.txt",
+  "sha256": "eb979ebf40f22bb7206b4fdd335fad6da51ad0289d2a37fdb1fff2f6e425487e",
+  "baris_total_data": 4208261,
+  "baris_valid": 1389002,
+  "baris_dibuang": 2819259,
+  "jendela_valid": 13409,
+  "jendela_dibuang_celah_waktu": 481,
+  "panjang_jendela": 100,
+  "s_min_valid": 100.0,
+  "s_max_valid": 100000.0
+}

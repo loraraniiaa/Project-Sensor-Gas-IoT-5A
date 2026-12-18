@@ -1,0 +1,36 @@
+# Konfigurasi Tugas P3 — Dataset D3 (Gas Sensor Array Under Dynamic Gas Mixtures)
+proyek:
+  nama: "iot5-p3-d3"
+  kelas: "5A"
+  kelompok: "g09"
+  tugas: "P3"
+  dataset: "D3"
+  dataset_doi: "10.24432/C5WP4C"
+  lisensi: "CC BY 4.0"
+
+data:
+  kampanye: "ethylene_CO"
+  berkas_kampanye: "data/ethylene_CO.txt"
+  berkas_sekunder: "data/ethylene_methane.txt"
+  berkas_cache_jendela: "data/jendela_ethylene_CO.npz"
+  s_min_valid: 100.0
+  s_max_valid: 100000.0
+  panjang_jendela: 100
+  langkah_jendela: 100
+  max_jeda_waktu_s: 0.05
+
+validasi:
+  seed: 20262027
+  n_lipatan: 5
+  jeda_jendela: 2
+  kandidat_alpha: [0.1, 1.0, 10.0, 100.0]
+
+model:
+  anggaran_bobot_byte: 4096
+  anggaran_penyangga_byte: 1024
+  batas_waktu_inferensi_ms: 5.0
+  ambang_kuantisasi_eth_ppm: 1.0
+  ambang_kuantisasi_co_ppm: 25.0
+  ambang_kesetaraan_papan_ppm: 0.05
+  jumlah_vektor_acuan: 100
+  jumlah_cuplikan_replay: 10

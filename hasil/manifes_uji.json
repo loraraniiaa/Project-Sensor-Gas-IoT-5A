@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0",
+  "dataset": "D3",
+  "dataset_doi": "10.24432/C5WP4C",
+  "kampanye": "ethylene_CO",
+  "sintetis_demo": false,
+  "protokol": "blok-waktu-dengan-jeda",
+  "panjang_jendela_sampel": 100,
+  "lebar_jeda_jendela": 2,
+  "jumlah_jendela_total": 13409,
+  "jumlah_jendela_dibuang_jeda": 2,
+  "jumlah_jendela_latih": 10722,
+  "jumlah_jendela_uji": 2685,
+  "rentang_indeks_latih": [
+    0,
+    10721
+  ],
+  "rentang_indeks_uji": [
+    10724,
+    13408
+  ],
+  "rentang_waktu_uji_s": [
+    19738.87,
+    42084.73
+  ],
+  "seed": 20262027,
+  "dibekukan_pada": "2026-12-17T14:42:19Z"
+}

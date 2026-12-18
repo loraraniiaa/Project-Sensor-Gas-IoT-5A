@@ -1,0 +1,8 @@
+python=3.13.3
+platform=Windows-11-10.0.26300-SP0
+numpy=2.3.4
+pandas=3.0.5
+scikit-learn=1.9.0
+pyyaml=6.0.5
+paho-mqtt=2.1.0
+seed=20262027

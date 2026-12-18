@@ -1,0 +1,17 @@
+[build]
+target = "xtensa-esp32s3-espidf"
+target-dir = "C:\\t5p3"
+
+[target.xtensa-esp32s3-espidf]
+linker = "ldproxy"
+runner = "espflash flash --monitor"
+
+[env]
+MCU = "esp32s3"
+ESP_IDF_VERSION = "v5.3.2"
+ESP_IDF_TOOLS_INSTALL_DIR = "custom:C:\\iot5p3\\firmware\\.embuild\\espressif"
+IDF_PATH = "C:\\iot5p3\\firmware\\.embuild\\espressif\\esp-idf\\v5.3.2"
+ESP_IDF_SDKCONFIG_DEFAULTS = "C:\\iot5p3\\firmware\\sdkconfig.defaults"
+
+[unstable]
+build-std = ["std", "panic_abort"]

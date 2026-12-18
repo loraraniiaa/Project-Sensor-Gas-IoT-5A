@@ -1,0 +1,16 @@
+{
+  "anggaran_bobot_byte": 4096,
+  "ukuran_bobot_aktual_byte": 656,
+  "model_sha256": "99f7ee14293dd2e74a8209d849f955b145cb3a058a664098ced59e791a3d43ec",
+  "selisih_kuantisasi_acuan_eth_maks_ppm": 0.22638368606567383,
+  "selisih_kuantisasi_acuan_co_maks_ppm": 5.3621978759765625,
+  "uji_f32_mae_eth": 4.488309383392334,
+  "uji_i8_mae_eth": 4.538449287414551,
+  "uji_f32_rmse_eth": 6.127378041031485,
+  "uji_i8_rmse_eth": 6.171573061740133,
+  "uji_f32_mae_co": 54.32787322998047,
+  "uji_i8_mae_co": 54.42670440673828,
+  "uji_f32_rmse_co": 92.44463081015036,
+  "uji_i8_rmse_co": 93.15877638305207,
+  "gerbang_g3_lulus": true
+}

@@ -1,0 +1,47 @@
+{
+  "baseline_ethylene_CO": {
+    "jumlah_jendela_baseline_0ppm": 5071,
+    "rentang_waktu_s": [
+      5.45,
+      42084.73
+    ],
+    "rerata_awal_kohm_s00_s07": [
+      21.369,
+      16.5,
+      30.221,
+      25.362,
+      23.101,
+      17.063,
+      25.019,
+      22.908
+    ],
+    "rerata_akhir_kohm_s00_s07": [
+      27.312,
+      340.57,
+      18.325,
+      16.549,
+      32.272,
+      25.146,
+      17.485,
+      16.228
+    ],
+    "hanyutan_persen_s00_s07": [
+      27.81,
+      1964.0,
+      -39.36,
+      -34.75,
+      39.7,
+      47.38,
+      -30.11,
+      -29.16
+    ],
+    "hanyutan_maks_absolut_persen": 1964.00244140625
+  },
+  "kampanye_sekunder_methane": {
+    "berkas": "data/ethylene_methane.txt",
+    "baris_total": 4178504,
+    "baris_valid": 4178286,
+    "rerata_methane_ppm": 58.088,
+    "rerata_ethylene_ppm": 4.37
+  }
+}

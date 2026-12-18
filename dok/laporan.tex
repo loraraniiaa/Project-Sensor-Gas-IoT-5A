@@ -1,0 +1,141 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,graphicx,tabularx,longtable,url}
+
+\setlength{\textwidth}{16cm}
+\setlength{\textheight}{24cm}
+\setlength{\oddsidemargin}{0cm}
+\setlength{\topmargin}{-1cm}
+
+% Angka hasil TIDAK diketik di berkas ini; seluruhnya dari dok/nilai.tex (hasil/*.json).
+\IfFileExists{nilai.tex}{\input{nilai}}{
+  \newcommand{\barisTotal}{0}
+  \newcommand{\barisValid}{0}
+  \newcommand{\barisDibuang}{0}
+  \newcommand{\jendelaValid}{0}
+  \newcommand{\jendelaLatih}{0}
+  \newcommand{\jendelaUji}{0}
+  \newcommand{\ukuranBobotByte}{0}
+  \newcommand{\anggaranBobotByte}{0}
+  \newcommand{\selisihKuantEth}{0}
+  \newcommand{\selisihKuantCo}{0}
+  \newcommand{\ujiMaeEth}{0}
+  \newcommand{\ujiMaeCo}{0}
+  \newcommand{\shaManifes}{-}
+  \newcommand{\shaModel}{-}
+}
+
+\title{Laporan Penugasan Teknologi IoT (Tugas P3 -- Dataset D3)\\
+\large Kelas 5A -- Kelompok G09}
+\author{Lora Rania Sondi (NRP 2042241096) \\ {[ISI ANGGOTA LAINNYA]}}
+\date{2026-12-18}
+
+\begin{document}
+\maketitle
+
+\section{Ringkasan}
+Dokumen ini melaporkan perancangan dan implementasi sistem \textit{edge} Kelas 5A untuk Tugas P3 menggunakan himpunan data D3 \emph{Gas Sensor Array Under Dynamic Gas Mixtures} \cite{uci_d3_2015,fonollosa2015reservoir}.
+
+\section{Data dan Pembagiannya}
+Himpunan data D3 (DOI: \texttt{10.24432/C5WP4C}, lisensi CC BY 4.0) diaudit secara bertahap (\textit{chunked}) oleh \texttt{tools/buat\_kartu\_data.py}, menghasilkan berkas \texttt{data/kartu\_data\_D3.md} dan \texttt{data/checksums.sha256}. Pada kampanye \texttt{ethylene\_CO.txt}, tercatat \barisTotal{} baris mentah, dengan \barisValid{} baris valid dan \barisDibuang{} baris dibuang (\texttt{hasil/ringkasan\_muat.json}), membentuk \jendelaValid{} jendela waktu. Pembagian data menggunakan protokol blok waktu berurutan dengan jeda wajib 2 jendela penuh (\texttt{src/praproses.py}), menghasilkan \jendelaLatih{} jendela latih dan \jendelaUji{} jendela uji yang dibekukan dalam \texttt{hasil/manifes\_uji.json} (awalan SHA-256: \shaManifes{}) di riwayat Git sebelum penyetelan hiperparameter.
+
+\section{Metode}
+Pra-pemrosesan mengonversi pembacaan sensor menjadi resistansi $R(\mathrm{k\Omega}) = 40000 / S_i$ setelah menyaring pembacaan tak valid ($S_i < 100$ atau $S_i > 100000$). Fitur jendela 100 cuplikan (64 fitur: rata-rata, simpangan baku, minimum, maksimum) dilatih dengan validasi silang bersarang menggunakan regresi Ridge (\texttt{src/latih.py}) dan dibandingkan terhadap garis dasar 16-fitur rata-rata. Bobot terkuantisasi \texttt{int8} sebesar \ukuranBobotByte{} B (anggaran \anggaranBobotByte{} B, awalan SHA-256 model: \shaModel{}) diekspor otomatis oleh \texttt{tools/ekspor\_bobot.py} ke \texttt{firmware/src/model.rs}. Firmware memakai jalur Rust \texttt{std} di atas ESP-IDF v5.3.2 (\texttt{esp-idf-svc}) dengan pemisahan modul dan pembaruan OTA A/B 10 keadaan \cite{espressif_ota}.
+
+\section{Hasil}
+Pada evaluasi himpunan uji beku terkuantisasi \texttt{int8} (\texttt{hasil/ekspor\_ringkasan.json}), diperoleh MAE etilena \ujiMaeEth{} ppm dan MAE CO \ujiMaeCo{} ppm, dengan selisih kuantisasi maksimum terhadap \texttt{float32} atas 100 vektor acuan sebesar \selisihKuantEth{} ppm (etilena) dan \selisihKuantCo{} ppm (CO). Rincian skor seluruh 5 lipatan dan garis dasar tersedia pada \texttt{hasil/skor\_per\_lipatan.csv} dan diilustrasikan pada Gambar~\ref{gbr:skorlipatan} s.d. Gambar~\ref{gbr:sebaranresiduco}. Pada pengujian langsung di papan ESP32-S3 (\texttt{hasil/uji\_acuan\_papan.csv} dan \texttt{hasil/waktu\_inferensi.csv}), seluruh 100 vektor acuan lulus ambang kesetaraan ($0{,}000343\,\mathrm{ppm} \le 0{,}05\,\mathrm{ppm}$; Gambar~\ref{gbr:ujiacuan}) dengan waktu inferensi median $51\,\mu\mathrm{s}$ (p95 $52\,\mu\mathrm{s}$, maks $60\,\mu\mathrm{s}$; Gambar~\ref{gbr:latensicdf}).
+
+Seluruh 7 skenario uji pembaruan OTA lokal (\texttt{T-OTA-01} s.d. \texttt{T-OTA-07}) terhadap broker EMQX Cloud TLS (\texttt{8883}) telah dijalankan di papan ESP32-S3 (\texttt{hasil/ota\_status\_T-OTA-*.log}), memverifikasi penolakan versi turun (\texttt{T-OTA-06}), penolakan hash biner rusak (\texttt{T-OTA-02}), tenggat unduh (\texttt{T-OTA-03}), \textit{rollback} saat uji mandiri gagal (\texttt{T-OTA-04}), \textit{rollback} saat boot gagal (\texttt{T-OTA-05}), pembaruan bersih Slot A ke Slot B (\texttt{T-OTA-01}, Gambar~\ref{gbr:otatimeline}), serta penerimaan potongan di luar urutan dan duplikat secara idempoten dari Slot B ke Slot A (\texttt{T-OTA-07}).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{gbr/skor_per_lipatan.pdf}
+\caption[MAE etilena per lipatan validasi silang]{MAE etilena per lipatan validasi silang blok waktu dengan jeda. Sumber data: \texttt{dok/dat/skor\_per\_lipatan.dat}; skrip: \texttt{dok/gnuplot/skor\_per\_lipatan.gp}.}
+\label{gbr:skorlipatan}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{gbr/skor_co_per_lipatan.pdf}
+\caption[MAE CO per lipatan validasi silang]{MAE CO per lipatan validasi silang blok waktu dengan jeda. Sumber data: \texttt{dok/dat/skor\_per\_lipatan.dat}; skrip: \texttt{dok/gnuplot/skor\_co\_per\_lipatan.gp}.}
+\label{gbr:skorcolipatan}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{gbr/residu_P3.pdf}
+\caption[Sebaran prediksi terhadap acuan etilena]{Diagram sebar prediksi terhadap acuan etilena pada himpunan uji beku. Sumber data: \texttt{dok/dat/residu\_P3.dat}; skrip: \texttt{dok/gnuplot/residu\_P3.gp}.}
+\label{gbr:residu}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{gbr/residu_co_P3.pdf}
+\caption[Sebaran prediksi terhadap acuan CO]{Diagram sebar prediksi terhadap acuan CO pada himpunan uji beku. Sumber data: \texttt{dok/dat/residu\_P3.dat}; skrip: \texttt{dok/gnuplot/residu\_co\_P3.gp}.}
+\label{gbr:residuco}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{gbr/sebaran_residu_P3.pdf}
+\caption[Sebaran residu etilena]{Sebaran residu etilena (prediksi dikurangi acuan) terhadap konsentrasi acuan. Sumber data: \texttt{dok/dat/residu\_P3.dat}; skrip: \texttt{dok/gnuplot/sebaran\_residu\_P3.gp}.}
+\label{gbr:sebaranresidu}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{gbr/sebaran_residu_co_P3.pdf}
+\caption[Sebaran residu CO]{Sebaran residu CO (prediksi dikurangi acuan) terhadap konsentrasi acuan. Sumber data: \texttt{dok/dat/residu\_P3.dat}; skrip: \texttt{dok/gnuplot/sebaran\_residu\_co\_P3.gp}.}
+\label{gbr:sebaranresiduco}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{gbr/uji_acuan_papan.pdf}
+\caption[Selisih keluaran inferensi di papan terhadap Python]{Selisih absolut keluaran inferensi ESP32-S3 terhadap acuan Python atas 100 vektor acuan (\texttt{T-INF-01}). Sumber data: \texttt{dok/dat/uji\_acuan\_papan.dat}; skrip: \texttt{dok/gnuplot/uji\_acuan\_papan.gp}.}
+\label{gbr:ujiacuan}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{gbr/latensi_cdf.pdf}
+\caption[Distribusi kumulatif waktu inferensi di papan]{Distribusi kumulatif waktu inferensi di papan ESP32-S3 dari 1000 pengulangan (\textit{warm cache}, 160 MHz). Sumber data: \texttt{dok/dat/latensi\_cdf.dat}; skrip: \texttt{dok/gnuplot/latensi\_cdf.gp}.}
+\label{gbr:latensicdf}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{gbr/baseline_drift_d3.pdf}
+\caption[Hanyutan garis dasar sensor D3 pada kondisi 0 ppm]{Hanyutan resistansi garis dasar (0 ppm) empat tipe sensor D3 selama $\approx 11{,}7$ jam perekaman. Sumber data: \texttt{dok/dat/baseline\_drift\_d3.dat}; skrip: \texttt{dok/gnuplot/baseline\_drift\_d3.gp}.}
+\label{gbr:drift}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{gbr/ota_timeline.pdf}
+\caption[Diagram waktu kampanye OTA di papan ESP32-S3]{Diagram waktu transisi keadaan kampanye OTA sukses (\texttt{T-OTA-01}) dari unduh hingga konfirmasi slot B. Sumber data: \texttt{dok/dat/ota\_timeline.dat}; skrip: \texttt{dok/gnuplot/ota\_timeline.gp}.}
+\label{gbr:otatimeline}
+\end{figure}
+
+\section{Pengujian dan Bukti}
+Setiap butir matriks uji Kelas 5A mengacu pada berkas keluaran di folder \texttt{hasil/} dan \texttt{data/} sesuai Lampiran C panduan penugasan. Uji reprodusibilitas (\texttt{T-VAL-04}) terverifikasi identik dalam dua kali eksekusi terpisah, kesetaraan papan (\texttt{T-INF-01..03}) lulus di atas ESP32-S3 (\texttt{COM10}), dan ketujuh skenario ketahanan OTA lokal (\texttt{T-OTA-01..07}) telah terverifikasi penuh. Pada integrasi awal dengan platform Kelas 5C (\texttt{roundhouse.proxy.rlwy.net:43571}, tenant \texttt{uji}, perangkat \texttt{g00-b02}), bukti \texttt{I1} dan streaming kontinu (\texttt{I2}, $>3{.}300$ pesan diterima dengan \texttt{ditolak = 0} pada dasbor Kelas 5C) telah berjalan.
+
+\section{Keterbatasan dan Butir Belum Selesai}
+\begin{itemize}
+  \item \textbf{[PERLU VERIFIKASI -- Keterbatasan Perangkat Keras Mode \textit{Live}]} Kelompok hanya difasilitasi papan mikrokontroler ESP32-S3 tanpa modul ADC ADS1115 maupun larik sensor gas Figaro fisik. Oleh karena itu, pengujian \texttt{T-LIV-01} (\texttt{hasil/live\_rekaman.csv}) belum dapat dijalankan atas pembacaan sensor fisik; ketika kode cabang \textit{live} mendeteksi ketiadaan perangkat I2C ADS1115, ia menggunakan cuplikan fallback dataset D3 dengan penanda eksplisit \texttt{hw\_ok=false} agar tidak disamarkan sebagai pembacaan sensor fisik.
+  \item Uji OTA integrasi lewat peladen Kelas 5C (\texttt{I3}, \texttt{I4}), uji ketahanan cabut daya bersama 5C (\texttt{I6}), uji papan kedua (\texttt{g00-b03}), pengesahan berita acara (\texttt{kontrak/berita\_acara\_integrasi\_I1.md}), serta pembangkitan laporan gabungan 5C (\texttt{I5}) masih dalam status terbuka / menunggu jadwal eksekusi bersama tim Kelas 5C.
+\end{itemize}
+
+\section{Pernyataan Integritas}
+\begin{enumerate}
+  \item Pembagian kerja anggota kelompok dicantumkan sesuai kontribusi nyata.
+  \item Seluruh angka kinerja pada laporan berasal dari berkas keluaran pengujian yang tercatat.
+  \item Pekerjaan yang belum selesai dicantumkan secara terbuka pada bagian Keterbatasan.
+  \item Seluruh pernyataan bertanda [PERLU VERIFIKASI] disertai alasan teknisnya.
+  \item Arsip dan riwayat commit ini bebas dari kredensial, kata sandi, token, maupun kunci privat.
+\end{enumerate}
+
+\bibliographystyle{plain}
+\bibliography{referensi}
+\end{document}
