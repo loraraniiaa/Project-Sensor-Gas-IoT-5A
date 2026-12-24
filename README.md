@@ -6,7 +6,9 @@ Proyek ini dibangun bersih mengikuti dokumen panduan kolaboratif Mata Kuliah Tek
 - **Kelas:** 5A (Sisi *Edge*, Embedded Rust, TinyML)
 - **Kelompok / Tenant:** `g09` / integrasi aktif 5C: tenant `uji`, `device_id` `g00-b02` (`mqtt://roundhouse.proxy.rlwy.net:43571`)
 - **Tugas & Dataset:** **P3 — D3** (*Gas Sensor Array Under Dynamic Gas Mixtures*, UCI #322, DOI: `10.24432/C5WP4C`, Lisensi: CC BY 4.0)
-- **Anggota & Pembagian Kerja:** Lora Rania Sondi (NRP 2042241096) — `[ISI ANGGOTA KELOMPOK LAIN & PEMBAGIAN KERJA NYATA]`
+- **Anggota & Pembagian Kerja:**
+  - Lora Rania Sondi (NRP 2042241096) — program sisi tepi (pelatihan/kuantisasi model, firmware Rust ESP32-S3, klien OTA) dan program pendukung
+  - Azkia Safadina Nuha (NRP 2042241110) — pembuatan dan pemantauan dashboard ThingsBoard P3/D3; penyusunan laporan bersama Lora Rania Sondi
 
 ## 2. Perintah Tunggal Build, Training, & Kompilasi Laporan
 - **Menyiapkan kartu data & checksum (M1):**
