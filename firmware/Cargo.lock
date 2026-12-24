@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "iot5-p3-d3"
-version = "1.0.0"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "base64",

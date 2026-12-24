@@ -187,6 +187,7 @@ def main():
             "seq": 0,
             "diterima": True,
             "chunk_hash_cocok": True,
+            "ok": True,
         },
     }
     for top, obj in cases.items():

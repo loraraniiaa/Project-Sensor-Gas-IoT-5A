@@ -6,18 +6,17 @@ use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::delay::FreeRtos;
 use esp_idf_svc::hal::modem::Modem;
 use esp_idf_svc::mqtt::client::{
-    EspMqttClient, EventPayload, LwtConfiguration, MqttClientConfiguration, QoS,
+    Details, EspMqttClient, EventPayload, LwtConfiguration, MqttClientConfiguration, QoS,
 };
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sntp::EspSntp;
 use esp_idf_svc::sys;
 use esp_idf_svc::wifi::{BlockingWifi, ClientConfiguration, Configuration, EspWifi};
 use log::{error, info, warn};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-
-const MAX_OTA_QUEUE: usize = 128;
+use std::time::Duration;
 
 pub fn hubungkan_wifi(
     modem: Modem,
@@ -82,6 +81,36 @@ pub fn alasan_reset_str() -> &'static str {
     }
 }
 
+fn dispatch_ota_payload(
+    topic_name: &str,
+    bytes: &[u8],
+    offer_topic: &str,
+    chunk_topic: &str,
+    ota_tx: &mpsc::SyncSender<OtaEvent>,
+) {
+    if topic_name == offer_topic {
+        let ev = match serde_json::from_slice::<OtaManifest>(bytes) {
+            Ok(m) => OtaEvent::Offer(m),
+            Err(e) => OtaEvent::InvalidOffer(format!("{}", e)),
+        };
+        if let Err(e) = ota_tx.try_send(ev) {
+            warn!("OTA queue penuh/tutup saat offer: {:?}", e);
+        }
+    } else if topic_name == chunk_topic {
+        match serde_json::from_slice::<OtaChunk>(bytes) {
+            Ok(c) => {
+                let seq = c.seq;
+                if let Err(e) = ota_tx.try_send(OtaEvent::Chunk(c)) {
+                    warn!("OTA queue penuh/tutup saat chunk seq={}: {:?}", seq, e);
+                }
+            }
+            Err(e) => {
+                warn!("Gagal urai JSON ota/chunk ({} B): {}", bytes.len(), e);
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn hubungkan_mqtt(
     host: &str,
@@ -94,9 +123,8 @@ pub fn hubungkan_mqtt(
     boot_cnt: u32,
     fw_version: &'static str,
     mode: &'static str,
-    ota_queue: Arc<Mutex<VecDeque<OtaEvent>>>,
     reconnect_counter: Arc<AtomicU32>,
-) -> anyhow::Result<EspMqttClient<'static>> {
+) -> anyhow::Result<(Arc<Mutex<EspMqttClient<'static>>>, Receiver<OtaEvent>)> {
     let scheme = if use_tls { "mqtts" } else { "mqtt" };
     let broker_url = format!("{}://{}:{}", scheme, host, port);
     let online_topic = topik(tenant, device_id, "state", "online");
@@ -125,9 +153,12 @@ pub fn hubungkan_mqtt(
         username: Some(user),
         password: Some(pass),
         crt_bundle_attach: if use_tls { Some(sys::esp_crt_bundle_attach) } else { None },
-        keep_alive_interval: Some(std::time::Duration::from_secs(30)),
+        keep_alive_interval: Some(Duration::from_secs(25)),
+        reconnect_timeout: Some(Duration::from_secs(5)),
+        network_timeout: Duration::from_secs(15),
         buffer_size: 8192,
         out_buffer_size: 4096,
+        disable_clean_session: false,
         lwt: Some(LwtConfiguration {
             topic: &online_topic,
             payload: will_json.as_bytes(),
@@ -137,43 +168,133 @@ pub fn hubungkan_mqtt(
         ..Default::default()
     };
 
-    let offer_t = offer_topic.clone();
-    let chunk_t = chunk_topic.clone();
-    let rc_cb = reconnect_counter.clone();
+    let (ota_tx, ota_rx) = mpsc::sync_channel::<OtaEvent>(64);
+    let (conn_tx, conn_rx) = mpsc::sync_channel::<bool>(16);
 
-    let mut client = EspMqttClient::new_cb(&broker_url, &mqtt_config, move |event| match event.payload() {
-        EventPayload::Connected(_) => {
-            rc_cb.fetch_add(1, Ordering::Relaxed);
-        }
-        EventPayload::Received { topic: Some(t), data, .. } => {
-            if t == offer_t {
-                if let Ok(mut q) = ota_queue.lock() {
-                    if q.len() < MAX_OTA_QUEUE {
-                        match serde_json::from_slice::<OtaManifest>(data) {
-                            Ok(m) => q.push_back(OtaEvent::Offer(m)),
-                            Err(e) => q.push_back(OtaEvent::InvalidOffer(format!("{}", e))),
+    let offer_cb = offer_topic.clone();
+    let chunk_cb = chunk_topic.clone();
+    let ota_tx_cb = ota_tx;
+
+    let mut rx_topic: Option<String> = None;
+    let mut rx_buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut rx_expected: usize = 0;
+
+    let client = EspMqttClient::new_cb(&broker_url, &mqtt_config, move |event| {
+        match event.payload() {
+            EventPayload::Connected(_) => {
+                let _ = conn_tx.try_send(true);
+            }
+            EventPayload::Disconnected => {
+                // K2: Jangan membatalkan sesi OTA atau reset ota_active saat putus sementara
+                let _ = conn_tx.try_send(false);
+            }
+            EventPayload::Received { topic, data, details, .. } => {
+                match details {
+                    Details::Complete => {
+                        rx_topic = None;
+                        rx_buf.clear();
+                        if let Some(t) = topic {
+                            dispatch_ota_payload(t, data, &offer_cb, &chunk_cb, &ota_tx_cb);
                         }
                     }
-                }
-            } else if t == chunk_t {
-                if let Ok(c) = serde_json::from_slice::<OtaChunk>(data) {
-                    if let Ok(mut q) = ota_queue.lock() {
-                        if q.len() < MAX_OTA_QUEUE {
-                            q.push_back(OtaEvent::Chunk(c));
-                        } else {
-                            warn!("OTA queue penuh ({}), potongan seq={} dilewati", MAX_OTA_QUEUE, c.seq);
+                    Details::InitialChunk(init) => {
+                        rx_buf.clear();
+                        rx_buf.extend_from_slice(data);
+                        rx_expected = init.total_data_size;
+                        rx_topic = topic.map(|s| s.to_string());
+                        if rx_buf.len() >= rx_expected {
+                            if let Some(t) = rx_topic.take() {
+                                dispatch_ota_payload(&t, &rx_buf, &offer_cb, &chunk_cb, &ota_tx_cb);
+                            }
+                            rx_buf.clear();
+                        }
+                    }
+                    Details::SubsequentChunk(_) => {
+                        rx_buf.extend_from_slice(data);
+                        if rx_buf.len() >= rx_expected {
+                            if let Some(t) = rx_topic.take() {
+                                dispatch_ota_payload(&t, &rx_buf, &offer_cb, &chunk_cb, &ota_tx_cb);
+                            }
+                            rx_buf.clear();
                         }
                     }
                 }
             }
+            EventPayload::Error(e) => {
+                warn!("MQTT event error: {:?}", e);
+            }
+            _ => {}
         }
-        _ => {}
     })?;
 
-    // Tunggu jabat tangan TLS + MQTT Connected maksimal 15 detik sebelum subscribe/publish
+    let client_arc = Arc::new(Mutex::new(client));
+    let client_ev = client_arc.clone();
+    let rc_ev = reconnect_counter.clone();
+    let broker_ev = broker_url.clone();
+    let dev_ev = device_id.to_string();
+    let offer_ev = offer_topic;
+    let chunk_ev = chunk_topic;
+    let online_ev = online_topic;
+
+    std::thread::Builder::new()
+        .name("mqtt_conn".to_string())
+        .stack_size(6144)
+        .spawn(move || {
+            let mut already_connected = false;
+            let mut online_seq: u64 = 0;
+
+            while let Ok(is_conn) = conn_rx.recv() {
+                if !is_conn {
+                    warn!("MQTT terputus sementara; mempertahankan sesi OTA jika aktif");
+                    continue;
+                }
+
+                // K1: WAJIB subscribe ulang & terbit state/online di SETIAP Connected
+                let alasan = if already_connected { "reconnect" } else { "boot" };
+                already_connected = true;
+                online_seq += 1;
+
+                let (ts2, ts_sync2, uptime_ms2) = waktu_utc_iso8601();
+                let boot_online = StateOnline {
+                    schema_version: SCHEMA_VERSION,
+                    device_id: dev_ev.clone(),
+                    msg_id: buat_msg_id(&dev_ev, boot_cnt, "state", online_seq),
+                    ts: ts2,
+                    ts_sync: ts_sync2,
+                    uptime_ms: uptime_ms2,
+                    fw_version,
+                    mode,
+                    synthetic: false,
+                    status: "online",
+                    alasan,
+                    slot_aktif: slot_aktif_str(),
+                };
+                let boot_json = serde_json::to_string(&boot_online).unwrap_or_default();
+
+                if let Ok(mut c) = client_ev.lock() {
+                    if let Err(e) = c.subscribe(&offer_ev, QoS::AtLeastOnce) {
+                        warn!("Gagal subscribe ota/offer: {:?}", e);
+                    }
+                    if let Err(e) = c.subscribe(&chunk_ev, QoS::AtLeastOnce) {
+                        warn!("Gagal subscribe ota/chunk: {:?}", e);
+                    }
+                    if let Err(e) = c.publish(&online_ev, QoS::AtLeastOnce, true, boot_json.as_bytes()) {
+                        warn!("Gagal terbit state/online ({}): {:?}", alasan, e);
+                    } else {
+                        info!(
+                            "MQTT Connected ({}) ke {} -> re-subscribe OTA & state/online ({})",
+                            alasan, broker_ev, alasan
+                        );
+                    }
+                }
+                rc_ev.fetch_add(1, Ordering::SeqCst);
+            }
+        })?;
+
+    // Tunggu sambungan awal maksimal 15 detik
     let mut connected = false;
     for _ in 0..150 {
-        if reconnect_counter.load(Ordering::Relaxed) >= 1 {
+        if reconnect_counter.load(Ordering::SeqCst) >= 1 {
             connected = true;
             break;
         }
@@ -182,30 +303,47 @@ pub fn hubungkan_mqtt(
     if !connected {
         anyhow::bail!("Timeout menunggu MQTT Connected ke {}", broker_url);
     }
-    client.subscribe(&offer_topic, QoS::AtLeastOnce)?;
-    client.subscribe(&chunk_topic, QoS::AtLeastOnce)?;
 
-    let (ts2, ts_sync2, uptime_ms2) = waktu_utc_iso8601();
-    let boot_online = StateOnline {
+    Ok((client_arc, ota_rx))
+}
+
+/// Terbitkan ulang state/online (mis. segera setelah SELF_TEST -> CONFIRMED memperbarui slot/fw).
+pub fn terbit_state_online(
+    mqtt: &Arc<Mutex<EspMqttClient<'static>>>,
+    tenant: &str,
+    device_id: &str,
+    boot_cnt: u32,
+    fw_version: &'static str,
+    mode: &'static str,
+    alasan: &'static str,
+    seq: u64,
+) {
+    let online_topic = topik(tenant, device_id, "state", "online");
+    let (ts, ts_sync, uptime_ms) = waktu_utc_iso8601();
+    let st = StateOnline {
         schema_version: SCHEMA_VERSION,
         device_id: device_id.to_string(),
-        msg_id: buat_msg_id(device_id, boot_cnt, "state", 1),
-        ts: ts2,
-        ts_sync: ts_sync2,
-        uptime_ms: uptime_ms2,
+        msg_id: buat_msg_id(device_id, boot_cnt, "state", seq),
+        ts,
+        ts_sync,
+        uptime_ms,
         fw_version,
         mode,
         synthetic: false,
         status: "online",
-        alasan: "boot",
+        alasan,
         slot_aktif: slot_aktif_str(),
     };
-    let boot_json = serde_json::to_string(&boot_online)?;
-    client.publish(&online_topic, QoS::AtLeastOnce, true, boot_json.as_bytes())?;
-    info!("MQTT terhubung ke {} & state/online (retained) diterbitkan", broker_url);
-
-    Ok(client)
+    if let Ok(json_str) = serde_json::to_string(&st) {
+        if let Ok(mut c) = mqtt.lock() {
+            let _ = c.publish(&online_topic, QoS::AtLeastOnce, true, json_str.as_bytes());
+        }
+    }
 }
+
+/// Keep AtomicBool available so networks can stay modular.
+#[allow(dead_code)]
+fn _unused_atomic(_: &AtomicBool) {}
 
 /// Hubungkan client MQTT tambahan ke ThingsBoard Cloud (opsional, paralel di samping EMQX).
 pub fn hubungkan_thingsboard(

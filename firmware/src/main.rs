@@ -20,11 +20,13 @@ use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs};
 use log::{error, info, warn};
 use ota::{
     apakah_pending_verify, apakah_slot_pasif_aborted, hapus_konteks_ota_nvs, konfirmasi_slot_valid,
-    muat_konteks_ota_nvs, picu_rollback_dan_reboot, slot_aktif_str, OtaClient, OtaEvent, OtaState,
+    muat_konteks_ota_nvs, picu_rollback_dan_reboot, slot_aktif_str, OtaClient, OtaState,
 };
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::Arc;
+use std::time::Duration;
 use telemetri::{
     buat_msg_id, topik, waktu_utc_iso8601, EventAlarm, TelemetryHealth, TelemetryInference,
     TelemetryRaw, ThingsBoardTelemetry, SCHEMA_VERSION,
@@ -37,9 +39,9 @@ const FW_VERSION: &str = match option_env!("FW_VERSION_OVERRIDE") {
 const FW_VERSION_CODE: u32 = match option_env!("FW_VERSION_CODE") {
     Some(v) => match u32::from_str_radix(v, 10) {
         Ok(n) => n,
-        Err(_) => 10000,
+        Err(_) => 10020,
     },
-    None => 10000,
+    None => 10020,
 };
 const FAILTEST_MODE: &str = match option_env!("FAILTEST_MODE") {
     Some(v) => v,
@@ -132,10 +134,10 @@ fn main() -> anyhow::Result<()> {
         Some("true") | Some("1") | Some("TRUE") => true,
         _ => emqx_port != 43571 && emqx_port != 1883,
     };
-    let ota_queue: Arc<Mutex<VecDeque<OtaEvent>>> = Arc::new(Mutex::new(VecDeque::new()));
     let reconnect_counter = Arc::new(AtomicU32::new(0));
+    let ota_active = Arc::new(AtomicBool::new(false));
 
-    let mut mqtt = match jaringan::hubungkan_mqtt(
+    let (mqtt, ota_rx) = match jaringan::hubungkan_mqtt(
         EMQX_HOST,
         emqx_port,
         emqx_tls,
@@ -146,12 +148,11 @@ fn main() -> anyhow::Result<()> {
         boot_cnt,
         FW_VERSION,
         mode_awal,
-        ota_queue.clone(),
         reconnect_counter.clone(),
     ) {
-        Ok(c) => c,
+        Ok(res) => res,
         Err(e) => {
-            error!("EMQX MQTT gagal: {:?}", e);
+            error!("MQTT gagal: {:?}", e);
             if pending_verify {
                 warn!("OTA SELF_TEST gagal konek MQTT -> memicu rollback!");
                 picu_rollback_dan_reboot();
@@ -171,7 +172,15 @@ fn main() -> anyhow::Result<()> {
         FW_VERSION,
     );
 
-    let mut ota_client = OtaClient::new(TENANT_ID, DEVICE_ID, FW_VERSION, FW_VERSION_CODE, mode_awal, boot_cnt);
+    let mut ota_client = OtaClient::new(
+        TENANT_ID,
+        DEVICE_ID,
+        FW_VERSION,
+        FW_VERSION_CODE,
+        mode_awal,
+        boot_cnt,
+        ota_active.clone(),
+    );
     let konteks_nvs = muat_konteks_ota_nvs(&ota_nvs);
 
     // ---- 3. Uji Mandiri & Pemulihan Pasca-Boot OTA (Lampiran B.4 & T-OTA-01/04/05) ----
@@ -185,7 +194,7 @@ fn main() -> anyhow::Result<()> {
             ota_client.atur_konteks_pasca_boot(k.campaign_id.clone(), k.fw_version_sasaran.clone());
         }
 
-        ota_client.publish_status(&mut mqtt, OtaState::Rebooting, OtaState::SelfTest, None);
+        ota_client.publish_status(&mqtt, OtaState::Rebooting, OtaState::SelfTest, None);
         let (_, _, hw_ok) = baca_ads1115_atau_simulasi(Some(&mut i2c), 0);
         let mut inf_ok = inferensi::uji_mandiri_inferensi(AMBANG_KESETARAAN_PPM);
         if FAILTEST_MODE == "selftest" {
@@ -201,14 +210,12 @@ fn main() -> anyhow::Result<()> {
             hw_ok, inf_ok, t_st_elapsed, timeout_st_ms
         );
 
-        // Catatan: pada uji meja tanpa ADS1115 fisik, hw_ok bisa false sehingga hanya inf_ok & koneksi yang diwajibkan
-        // saat mode replay; saat mode live, hw_ok wajib true.
         let lulus_self_test = inf_ok && !timed_out && (mode_awal == "replay" || hw_ok);
         if lulus_self_test {
             if let Err(e) = konfirmasi_slot_valid() {
                 error!("Gagal konfirmasi slot valid: {}", e);
                 ota_client.publish_status(
-                    &mut mqtt,
+                    &mqtt,
                     OtaState::SelfTest,
                     OtaState::RolledBack,
                     Some("self_test_gagal"),
@@ -216,8 +223,19 @@ fn main() -> anyhow::Result<()> {
                 FreeRtos::delay_ms(500);
                 picu_rollback_dan_reboot();
             }
-            ota_client.publish_status(&mut mqtt, OtaState::SelfTest, OtaState::Confirmed, None);
-            ota_client.publish_status(&mut mqtt, OtaState::Confirmed, OtaState::Idle, Some("kampanye_selesai"));
+            ota_client.publish_status(&mqtt, OtaState::SelfTest, OtaState::Confirmed, None);
+            // K7 butir 3: perbarui state/online dengan fw_version & slot_aktif baru
+            jaringan::terbit_state_online(
+                &mqtt,
+                TENANT_ID,
+                DEVICE_ID,
+                boot_cnt,
+                FW_VERSION,
+                mode_awal,
+                "boot",
+                2,
+            );
+            ota_client.publish_status(&mqtt, OtaState::Confirmed, OtaState::Idle, Some("kampanye_selesai"));
             hapus_konteks_ota_nvs(&mut ota_nvs);
             ota_client.bersihkan_konteks_pasca_boot();
         } else {
@@ -226,7 +244,7 @@ fn main() -> anyhow::Result<()> {
             } else {
                 "self_test_gagal"
             };
-            ota_client.publish_status(&mut mqtt, OtaState::SelfTest, OtaState::RolledBack, Some(alasan));
+            ota_client.publish_status(&mqtt, OtaState::SelfTest, OtaState::RolledBack, Some(alasan));
             FreeRtos::delay_ms(500);
             picu_rollback_dan_reboot();
         }
@@ -235,20 +253,34 @@ fn main() -> anyhow::Result<()> {
         if k.phase == "rebooting" || apakah_slot_pasif_aborted() {
             ota_client.atur_konteks_pasca_boot(k.campaign_id.clone(), k.fw_version_sasaran.clone());
             ota_client.publish_status(
-                &mut mqtt,
+                &mqtt,
                 OtaState::Rebooting,
                 OtaState::RolledBack,
                 Some("boot_gagal_watchdog"),
             );
-            ota_client.publish_status(&mut mqtt, OtaState::RolledBack, OtaState::Idle, Some("rollback_selesai"));
+            ota_client.publish_status(&mqtt, OtaState::RolledBack, OtaState::Idle, Some("rollback_selesai"));
             hapus_konteks_ota_nvs(&mut ota_nvs);
             ota_client.bersihkan_konteks_pasca_boot();
         } else {
-            ota_client.publish_status(&mut mqtt, OtaState::Idle, OtaState::Idle, None);
+            ota_client.publish_status(&mqtt, OtaState::Idle, OtaState::Idle, None);
         }
     } else {
-        ota_client.publish_status(&mut mqtt, OtaState::Idle, OtaState::Idle, None);
+        ota_client.publish_status(&mqtt, OtaState::Idle, OtaState::Idle, None);
     }
+
+    // ---- 3b. Jalankan Worker Thread Khusus OTA (K3: tidak memblokir event MQTT / telemetri) ----
+    let mqtt_ota = mqtt.clone();
+    std::thread::Builder::new()
+        .name("ota_worker".to_string())
+        .stack_size(16384)
+        .spawn(move || loop {
+            match ota_rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(ev) => ota_client.tangani_event(&mqtt_ota, &mut ota_nvs, ev),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            ota_client.cek_timeout(&mqtt_ota);
+        })?;
 
     // ---- 4. Lingkar Utama: Mode Replay / Live + Telemetri Kontrak v1.0 + OTA ----
     let mut seq: u64 = 0;
@@ -266,14 +298,11 @@ fn main() -> anyhow::Result<()> {
     let topic_alarm = topik(TENANT_ID, DEVICE_ID, "event", "alarm");
 
     loop {
-        loop {
-            let ev_opt = ota_queue.lock().ok().and_then(|mut q| q.pop_front());
-            match ev_opt {
-                Some(ev) => ota_client.tangani_event(&mut mqtt, &mut ota_nvs, ev),
-                None => break,
-            }
+        // K4: Jeda seluruh publikasi telemetri berkala saat OTA aktif agar Wi-Fi/TCP tidak berebut jalur
+        if ota_active.load(Ordering::Relaxed) {
+            FreeRtos::delay_ms(500);
+            continue;
         }
-        ota_client.cek_timeout(&mut mqtt);
 
         seq += 1;
         let t0 = unsafe { esp_idf_svc::sys::esp_timer_get_time() };
@@ -325,7 +354,11 @@ fn main() -> anyhow::Result<()> {
             catatan: "D3 16 kanal Figaro TGS (40000/S_i).",
         };
         if let Ok(raw_json) = serde_json::to_string(&raw_msg) {
-            if mqtt.publish(&topic_raw, QoS::AtMostOnce, false, raw_json.as_bytes()).is_err() {
+            let gagal = mqtt
+                .lock()
+                .map(|mut c| c.publish(&topic_raw, QoS::AtMostOnce, false, raw_json.as_bytes()).is_err())
+                .unwrap_or(true);
+            if gagal {
                 publish_gagal_count += 1;
             }
         }
@@ -358,7 +391,11 @@ fn main() -> anyhow::Result<()> {
             sumber_cuplikan: sumber,
         };
         if let Ok(inf_json) = serde_json::to_string(&inf_msg) {
-            if mqtt.publish(&topic_inf, QoS::AtLeastOnce, false, inf_json.as_bytes()).is_err() {
+            let gagal = mqtt
+                .lock()
+                .map(|mut c| c.publish(&topic_inf, QoS::AtLeastOnce, false, inf_json.as_bytes()).is_err())
+                .unwrap_or(true);
+            if gagal {
                 publish_gagal_count += 1;
             }
         }
@@ -390,7 +427,9 @@ fn main() -> anyhow::Result<()> {
                 pesan: format!("{}={:.2} ppm melewati ambang {:.1} ppm", jenis, nilai_pemicu, ambang),
             };
             if let Ok(alm_json) = serde_json::to_string(&alarm) {
-                let _ = mqtt.publish(&topic_alarm, QoS::AtLeastOnce, false, alm_json.as_bytes());
+                if let Ok(mut c) = mqtt.lock() {
+                    let _ = c.publish(&topic_alarm, QoS::AtLeastOnce, false, alm_json.as_bytes());
+                }
             }
         }
 
@@ -418,7 +457,9 @@ fn main() -> anyhow::Result<()> {
                 slot_aktif: slot_aktif_str(),
             };
             if let Ok(hlt_json) = serde_json::to_string(&health) {
-                let _ = mqtt.publish(&topic_health, QoS::AtLeastOnce, false, hlt_json.as_bytes());
+                if let Ok(mut c) = mqtt.lock() {
+                    let _ = c.publish(&topic_health, QoS::AtLeastOnce, false, hlt_json.as_bytes());
+                }
             } else {
                 warn!("Gagal serialisasi telemetry/health");
             }
@@ -463,17 +504,6 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        // Tunggu ~1000 ms sambil tetap memproses antrean OTA setiap 5 ms (menangani chunk 25 ms server 5C)
-        for _ in 0..200 {
-            loop {
-                let ev_opt = ota_queue.lock().ok().and_then(|mut q| q.pop_front());
-                match ev_opt {
-                    Some(ev) => ota_client.tangani_event(&mut mqtt, &mut ota_nvs, ev),
-                    None => break,
-                }
-            }
-            ota_client.cek_timeout(&mut mqtt);
-            FreeRtos::delay_ms(5);
-        }
+        FreeRtos::delay_ms(1_000);
     }
 }

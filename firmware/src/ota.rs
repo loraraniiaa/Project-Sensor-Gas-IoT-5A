@@ -113,6 +113,7 @@ pub struct OtaAckPayload {
     pub seq: u32,
     pub diterima: bool,
     pub chunk_hash_cocok: bool,
+    pub ok: bool,
 }
 
 pub enum OtaEvent {
@@ -236,10 +237,13 @@ pub struct OtaClient {
     pub campaign_id_persisted: Option<String>,
     pub fw_target_persisted: Option<String>,
     pub received: Vec<bool>,
+    pub erased_sectors: Vec<bool>,
     pub received_count: u32,
     pub download_start_ms: u64,
+    pub last_chunk_ms: u64,
     pub passive_part: *const sys::esp_partition_t,
     pub seq_msg: u64,
+    pub ota_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 unsafe impl Send for OtaClient {}
@@ -252,6 +256,7 @@ impl OtaClient {
         fw_version_code: u32,
         mode: &'static str,
         boot_cnt: u32,
+        ota_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         Self {
             tenant: tenant.to_string(),
@@ -265,11 +270,27 @@ impl OtaClient {
             campaign_id_persisted: None,
             fw_target_persisted: None,
             received: Vec::new(),
+            erased_sectors: Vec::new(),
             received_count: 0,
             download_start_ms: 0,
+            last_chunk_ms: 0,
             passive_part: std::ptr::null(),
             seq_msg: 0,
+            ota_active,
         }
+    }
+
+    fn terbit_mqtt(
+        mqtt: &std::sync::Arc<std::sync::Mutex<EspMqttClient<'_>>>,
+        topic: &str,
+        qos: QoS,
+        retain: bool,
+        payload: &[u8],
+    ) -> Result<(), esp_idf_svc::sys::EspError> {
+        let mut guard = mqtt.lock().map_err(|_| {
+            esp_idf_svc::sys::EspError::from_infallible::<{ esp_idf_svc::sys::ESP_FAIL }>()
+        })?;
+        guard.publish(topic, qos, retain, payload).map(|_| ())
     }
 
     pub fn atur_konteks_pasca_boot(&mut self, cid: String, fw_target: String) {
@@ -284,7 +305,7 @@ impl OtaClient {
 
     pub fn publish_status(
         &mut self,
-        mqtt: &mut EspMqttClient<'_>,
+        mqtt: &std::sync::Arc<std::sync::Mutex<EspMqttClient<'_>>>,
         prev: OtaState,
         new_state: OtaState,
         alasan: Option<&'static str>,
@@ -325,7 +346,7 @@ impl OtaClient {
 
         if let Ok(json_str) = serde_json::to_string(&payload) {
             let t = topik(&self.tenant, &self.device_id, "ota", "status");
-            if let Err(e) = mqtt.publish(&t, QoS::AtLeastOnce, false, json_str.as_bytes()) {
+            if let Err(e) = Self::terbit_mqtt(mqtt, &t, QoS::AtLeastOnce, false, json_str.as_bytes()) {
                 error!("Gagal terbit ota/status: {:?}", e);
             }
         }
@@ -333,7 +354,7 @@ impl OtaClient {
 
     fn publish_ack(
         &mut self,
-        mqtt: &mut EspMqttClient<'_>,
+        mqtt: &std::sync::Arc<std::sync::Mutex<EspMqttClient<'_>>>,
         campaign_id: &str,
         seq: u32,
         diterima: bool,
@@ -355,22 +376,23 @@ impl OtaClient {
             seq,
             diterima,
             chunk_hash_cocok,
+            ok: diterima && chunk_hash_cocok,
         };
         if let Ok(json_str) = serde_json::to_string(&ack) {
             let t = topik(&self.tenant, &self.device_id, "ota", "ack");
-            let _ = mqtt.publish(&t, QoS::AtLeastOnce, false, json_str.as_bytes());
+            let _ = Self::terbit_mqtt(mqtt, &t, QoS::AtLeastOnce, false, json_str.as_bytes());
         }
     }
 
-    pub fn cek_timeout(&mut self, mqtt: &mut EspMqttClient<'_>) {
+    pub fn cek_timeout(&mut self, mqtt: &std::sync::Arc<std::sync::Mutex<EspMqttClient<'_>>>) {
         if self.state != OtaState::Downloading {
             return;
         }
         if let Some(ref m) = self.manifest {
             let now_ms = unsafe { (sys::esp_timer_get_time() / 1000) as u64 };
             let timeout_ms = (m.timeout_unduh_s.max(10) as u64) * 1000;
-            if now_ms.saturating_sub(self.download_start_ms) > timeout_ms {
-                warn!("OTA: Tenggat unduh habis ({} s)", m.timeout_unduh_s);
+            if now_ms.saturating_sub(self.last_chunk_ms) > timeout_ms {
+                warn!("OTA: Tenggat tidak ada potongan baru habis ({} s)", m.timeout_unduh_s);
                 self.publish_status(
                     mqtt,
                     OtaState::Downloading,
@@ -382,18 +404,24 @@ impl OtaClient {
         }
     }
 
-    fn reset_idle(&mut self, mqtt: &mut EspMqttClient<'_>, alasan: Option<&'static str>) {
+    fn reset_idle(
+        &mut self,
+        mqtt: &std::sync::Arc<std::sync::Mutex<EspMqttClient<'_>>>,
+        alasan: Option<&'static str>,
+    ) {
         let prev = self.state;
         self.manifest = None;
         self.received.clear();
+        self.erased_sectors.clear();
         self.received_count = 0;
         self.passive_part = std::ptr::null();
+        self.ota_active.store(false, std::sync::atomic::Ordering::SeqCst);
         self.publish_status(mqtt, prev, OtaState::Idle, alasan);
     }
 
     pub fn tangani_event(
         &mut self,
-        mqtt: &mut EspMqttClient<'_>,
+        mqtt: &std::sync::Arc<std::sync::Mutex<EspMqttClient<'_>>>,
         nvs: &mut EspNvs<NvsDefault>,
         ev: OtaEvent,
     ) {
@@ -410,12 +438,23 @@ impl OtaClient {
         }
     }
 
-    fn tangani_offer(&mut self, mqtt: &mut EspMqttClient<'_>, m: OtaManifest) {
+    fn tangani_offer(
+        &mut self,
+        mqtt: &std::sync::Arc<std::sync::Mutex<EspMqttClient<'_>>>,
+        m: OtaManifest,
+    ) {
         if m.device_id != self.device_id || m.schema_version != SCHEMA_VERSION {
             return;
         }
         if self.state != OtaState::Idle {
-            warn!("OTA: Tawaran ditolak karena kampanye lain sedang aktif ({:?})", self.state);
+            if self.state == OtaState::Downloading
+                && self.manifest.as_ref().map(|x| x.campaign_id == m.campaign_id).unwrap_or(false)
+            {
+                info!("OTA: Tawaran ulang untuk kampanye aktif {} -> laporkan DOWNLOADING", m.campaign_id);
+                self.publish_status(mqtt, OtaState::Downloading, OtaState::Downloading, None);
+            } else {
+                warn!("OTA: Tawaran ditolak karena kampanye lain sedang aktif ({:?})", self.state);
+            }
             return;
         }
 
@@ -453,23 +492,25 @@ impl OtaClient {
             return;
         }
 
-        let erase_len = ((m.fw_size_byte + 4095) / 4096) * 4096;
-        let erase_err = unsafe { sys::esp_partition_erase_range(passive, 0, erase_len as usize) };
-        if erase_err != sys::ESP_OK {
-            error!("OTA: esp_partition_erase_range gagal: {}", erase_err);
-            self.publish_status(mqtt, OtaState::Offered, OtaState::Failed, Some("tulis_flash_gagal"));
-            self.reset_idle(mqtt, Some("kampanye_dibatalkan"));
-            return;
-        }
-
+        // Hapus sektor flash secara bertahap saat potongan tiba (mencegah blokir keepalive MQTT 10-18 detik!)
+        let num_sectors = ((m.fw_size_byte as usize) + 4095) / 4096;
         self.passive_part = passive;
         self.received = vec![false; m.chunk_count as usize];
-        self.download_start_ms = unsafe { (sys::esp_timer_get_time() / 1000) as u64 };
+        self.erased_sectors = vec![false; num_sectors];
+        let now_ms = unsafe { (sys::esp_timer_get_time() / 1000) as u64 };
+        self.download_start_ms = now_ms;
+        self.last_chunk_ms = now_ms;
+        self.ota_active.store(true, std::sync::atomic::Ordering::SeqCst);
         self.publish_status(mqtt, OtaState::Offered, OtaState::Downloading, None);
-        info!("OTA: Siap menerima {} potongan untuk {} (ts={})", m.chunk_count, m.campaign_id, m.ts);
+        info!("OTA: Siap menerima {} potongan untuk {} (erase per-sektor aktif, telemetri dijeda)", m.chunk_count, m.campaign_id);
     }
 
-    fn tangani_chunk(&mut self, mqtt: &mut EspMqttClient<'_>, nvs: &mut EspNvs<NvsDefault>, c: OtaChunk) {
+    fn tangani_chunk(
+        &mut self,
+        mqtt: &std::sync::Arc<std::sync::Mutex<EspMqttClient<'_>>>,
+        nvs: &mut EspNvs<NvsDefault>,
+        c: OtaChunk,
+    ) {
         if self.state != OtaState::Downloading || c.device_id != self.device_id || c.schema_version != SCHEMA_VERSION {
             return;
         }
@@ -497,9 +538,28 @@ impl OtaClient {
             return;
         }
 
-        // Penulisan IDEMPOTEN berdasarkan offset seq * chunk_size_byte (T-OTA-07)
+        self.last_chunk_ms = unsafe { (sys::esp_timer_get_time() / 1000) as u64 };
+
+        // Penulisan IDEMPOTEN berdasarkan offset seq * chunk_size_byte + erase 4KB per-sektor (K3 & K6)
         let offset = (c.seq as usize) * (m.chunk_size_byte as usize);
-        if !self.received[c.seq as usize] {
+        if !self.received[c.seq as usize] && !decoded.is_empty() {
+            let first_sec = offset / 4096;
+            let last_sec = (offset + decoded.len() - 1) / 4096;
+            for sec in first_sec..=last_sec {
+                if sec < self.erased_sectors.len() && !self.erased_sectors[sec] {
+                    let erase_err = unsafe {
+                        sys::esp_partition_erase_range(self.passive_part, sec * 4096, 4096)
+                    };
+                    if erase_err != sys::ESP_OK {
+                        error!("OTA: esp_partition_erase_range gagal di sektor {}: {}", sec, erase_err);
+                        self.publish_status(mqtt, OtaState::Downloading, OtaState::Failed, Some("tulis_flash_gagal"));
+                        self.reset_idle(mqtt, Some("kampanye_dibatalkan"));
+                        return;
+                    }
+                    self.erased_sectors[sec] = true;
+                }
+            }
+
             let err = unsafe {
                 sys::esp_partition_write(
                     self.passive_part,
@@ -523,6 +583,7 @@ impl OtaClient {
                 );
             }
         }
+        // Selalu kirim ACK untuk setiap potongan sah, termasuk duplikat (wajib untuk ota-ack-window-v6)
         self.publish_ack(mqtt, &c.campaign_id, c.seq, true, true);
 
         if self.received_count == m.chunk_count {
@@ -530,7 +591,12 @@ impl OtaClient {
         }
     }
 
-    fn verifikasi_dan_boot(&mut self, mqtt: &mut EspMqttClient<'_>, nvs: &mut EspNvs<NvsDefault>, m: &OtaManifest) {
+    fn verifikasi_dan_boot(
+        &mut self,
+        mqtt: &std::sync::Arc<std::sync::Mutex<EspMqttClient<'_>>>,
+        nvs: &mut EspNvs<NvsDefault>,
+        m: &OtaManifest,
+    ) {
         self.publish_status(mqtt, OtaState::Downloading, OtaState::Verifying, None);
 
         // Baca ulang seluruh biner dari flash pasif untuk hitung SHA-256 (Prinsip O2)
@@ -556,6 +622,9 @@ impl OtaClient {
             }
             hasher.update(&buf[..len]);
             offset += len;
+            if offset % (64 * 1024) == 0 {
+                esp_idf_svc::hal::delay::FreeRtos::delay_ms(5);
+            }
         }
 
         let actual_sha = hex::encode(hasher.finalize());
