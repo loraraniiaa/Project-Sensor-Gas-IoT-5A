@@ -1,15 +1,105 @@
-% DIBANGKITKAN OTOMATIS OLEH src/evaluasi.py -- JANGAN DIEDIT MANUAL.
-\newcommand{\barisTotal}{4.208.261}
-\newcommand{\barisValid}{1.389.002}
-\newcommand{\barisDibuang}{2.819.259}
-\newcommand{\jendelaValid}{13.409}
-\newcommand{\jendelaLatih}{10.722}
-\newcommand{\jendelaUji}{2.685}
-\newcommand{\ukuranBobotByte}{656}
-\newcommand{\anggaranBobotByte}{4096}
-\newcommand{\selisihKuantEth}{0.2264}
-\newcommand{\selisihKuantCo}{5.3622}
-\newcommand{\ujiMaeEth}{4.538}
-\newcommand{\ujiMaeCo}{54.43}
-\newcommand{\shaManifes}{\texttt{88e815558fcc5cc1...}}
-\newcommand{\shaModel}{\texttt{99f7ee14293dd2e7...}}
+% nilai.tex -- seluruh angka hasil. Templat laporan.tex TIDAK memuat angka hasil langsung.
+% CATATAN: berkas ini DITULIS MANUAL dari angka pada draf laporan kelompok; sebelum
+% pengumpulan, cocokkan setiap baris dengan berkas sumbernya (komentar di kanan).
+\newcommand{\isi}[1]{\textcolor{red}{\textbf{[ISI: #1]}}}  % penanda sel yang belum terisi
+
+% --- Data (hasil/ringkasan_muat.json; hasil/manifes_uji.json)
+\newcommand{\barisMentah}{4.208.261}      % ringkasan_muat.json
+\newcommand{\barisValid}{1.389.002}       % ringkasan_muat.json
+\newcommand{\barisBuang}{2.819.259}       % ringkasan_muat.json
+\newcommand{\jumlahJendela}{13.409}       % ringkasan_muat.json
+\newcommand{\jendelaLatih}{10.722}        % manifes_uji.json
+\newcommand{\jendelaUji}{2.685}           % manifes_uji.json
+\newcommand{\hashManifes}{88e815558fcc5cc1}  % awalan SHA-256 manifes_uji.json
+\newcommand{\hashModel}{99f7ee14293dd2e7}    % awalan SHA-256 model
+
+% --- Model (hasil/ekspor_ringkasan.json)
+\newcommand{\ukuranBobot}{656}
+\newcommand{\anggaranBobot}{4096}
+\newcommand{\maeEtilena}{4,538}
+\newcommand{\maeCO}{54,43}
+\newcommand{\selisihKuantEtilena}{0,2264}
+\newcommand{\selisihKuantCO}{5,3622}
+
+% --- Papan (hasil/uji_acuan_papan.csv; hasil/waktu_inferensi.csv)
+\newcommand{\selisihPapan}{0,000343}
+\newcommand{\ambangPapan}{0,05}
+\newcommand{\latMedian}{51}
+\newcommand{\latPsembilanlima}{52}
+\newcommand{\latMaks}{60}
+
+% --- Integrasi 5C (rekaman dasbor/penghitung penerimaan 5C)
+\newcommand{\pesanDiterima}{$>3.300$}
+\newcommand{\pesanDitolak}{0}
+\newcommand{\latP}{0,052}   % p95 dalam ms = 52 us (waktu_inferensi.csv)
+
+% --- Mode replay (dibangkitkan dari hasil/replay_hasil.csv oleh buat_tabel_replay.py)
+\newcommand{\rplBaris}{31}
+\newcommand{\rplCuplikan}{10}
+\newcommand{\rplMedian}{2383}
+\newcommand{\rplPsembilanlima}{2583,5}
+\newcommand{\rplMaks}{2974}
+\newcommand{\rplMin}{2132}
+
+% --- Berkas data D3 (data/checksums.sha256; data/kartu_data_D3.md K2, K3, K6)
+\newcommand{\hashZip}{8b6323b801363e11}   % awalan SHA-256 d3_uci322.zip
+\newcommand{\hashEC}{eb979ebf40f22bb7}    % awalan SHA-256 ethylene_CO.txt
+\newcommand{\hashEM}{a00f383f2734850c}    % awalan SHA-256 ethylene_methane.txt
+\newcommand{\ukZip}{369.001.314}
+\newcommand{\ukEC}{642.945.087}
+\newcommand{\ukEM}{638.311.247}
+\newcommand{\barisEM}{4.178.504}          % kartu_data K3
+\newcommand{\selisihPanduan}{29.757}      % 4.208.261 - 4.178.504
+\newcommand{\negatifBaris}{834.550}       % S_i <= 0
+\newcommand{\dekatNolBaris}{1.984.709}    % 0 < S_i < 100
+\newcommand{\sSatuNeg}{834.334}           % kanal s01, S_i <= 0
+\newcommand{\sSatuKecil}{1.984.621}       % kanal s01, 0 < S_i < 100
+\newcommand{\persenBuang}{67,0}           % 2.819.259 / 4.208.261
+\newcommand{\jamData}{11,69}
+\newcommand{\jamValid}{3,86}              % 1.389.002 / 100 Hz
+
+% --- 100 vektor acuan (hasil/vektor_acuan.csv)
+\newcommand{\maeFtigaEtilena}{4,292}
+\newcommand{\maeIdelapanEtilena}{4,370}
+\newcommand{\maeFtigaCO}{57,99}
+\newcommand{\maeIdelapanCO}{57,66}
+\newcommand{\nolEtilena}{53}              % vektor dengan acuan etilena 0 ppm
+\newcommand{\nolCO}{93}                   % vektor dengan acuan CO 0 ppm
+\newcommand{\maksCOvek}{5}                % vektor dengan acuan CO 533,33 ppm
+\newcommand{\potongNolEtilena}{23}        % keluaran int8 tepat 0 ppm
+\newcommand{\potongNolCO}{40}
+\newcommand{\rplSelEtilena}{0,000046}     % replay vs py_i8, cuplikan 00..09 = idx 0..9
+\newcommand{\rplSelCO}{0,00018}
+\newcommand{\rplSelFtigaEtilena}{0,2132}  % replay vs py_f32
+\newcommand{\rplSelFtigaCO}{3,364}
+
+% --- Manifes uji (hasil/manifes_uji.json)
+\newcommand{\jendelaJeda}{2}              % jumlah_jendela_dibuang_jeda
+\newcommand{\idxLatihAwal}{0}             % rentang_indeks_latih
+\newcommand{\idxLatihAkhir}{10.721}
+\newcommand{\idxUjiAwal}{10.724}          % rentang_indeks_uji
+\newcommand{\idxUjiAkhir}{13.408}
+\newcommand{\waktuUjiAwal}{19.738,87}     % rentang_waktu_uji_s (detik)
+\newcommand{\waktuUjiAkhir}{42.084,73}
+\newcommand{\seedAcak}{20262027}          % seed
+\newcommand{\dibekukanPada}{17 Desember 2026, 14:42:19 UTC}
+
+% --- Metrik (dibangkitkan dari hasil/metrik_P3.json dan hasil/ekspor_ringkasan.json oleh buat_tabel_metrik.py)
+\newcommand{\alphaFinal}{10}
+\newcommand{\alphaFold}{100, 100, 100, 100, 10}
+\newcommand{\ujiMAEFtigaEtilena}{4,488}
+\newcommand{\ujiRMSEFtigaEtilena}{6,127}
+\newcommand{\ujiMAEIdelapanEtilena}{4,538}
+\newcommand{\ujiRMSEIdelapanEtilena}{6,172}
+\newcommand{\ujiMAEFtigaCO}{54,33}
+\newcommand{\ujiRMSEFtigaCO}{92,44}
+\newcommand{\ujiMAEIdelapanCO}{54,43}
+\newcommand{\ujiRMSEIdelapanCO}{93,16}
+
+% --- Papan dan OTA lokal (hasil/uji_acuan_papan.csv; hasil/ota_status_T-OTA-0N_log.txt)
+\newcommand{\selisihPapanEtilena}{0,00001}   % maks diff_eth (100 vektor)
+\newcommand{\selisihPapanCO}{0,000343}       % maks diff_co (100 vektor)
+\newcommand{\chunkOTA}{793}                  % chunk_total T-OTA-01..05, 07
+\newcommand{\chunkOTAtiga}{40}               % chunk_diterima saat FAILED, T-OTA-03
+\newcommand{\ackOTAtujuh}{795}               % jumlah ack T-OTA-07
+\newcommand{\durOTAsatu}{121}                % detik, log T-OTA-01 (04:46:14--04:48:15 UTC)
